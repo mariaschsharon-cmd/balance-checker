@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
+import { desc, eq } from "drizzle-orm";
+import { getDb } from "@/lib/db";
+import { giftSubmissions } from "@/lib/db/schema";
 
 export type CardDesign = "obsidian" | "silver" | "graphite" | "pearl";
 export type DeliveryMethod = "email" | "physical";
@@ -27,76 +28,61 @@ export interface NewGiftSubmission {
   message?: string;
 }
 
-const DATA_FILE = path.join(process.cwd(), "data", "submissions.json");
-
-// Serialize writes in-process so concurrent submissions never interleave or corrupt JSON.
-let writeQueue: Promise<void> = Promise.resolve();
-
-function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
-  const next = writeQueue.then(task, task);
-  writeQueue = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
-}
-
 export async function readSubmissions(): Promise<GiftSubmission[]> {
-  try {
-    const raw = await fs.readFile(DATA_FILE, "utf-8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return [];
-    }
-    throw err;
-  }
-}
+  const rows = await getDb()
+    .select()
+    .from(giftSubmissions)
+    .orderBy(desc(giftSubmissions.createdAt));
 
-async function writeSubmissions(entries: GiftSubmission[]): Promise<void> {
-  await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
-  const tempFile = `${DATA_FILE}.tmp`;
-  await fs.writeFile(tempFile, JSON.stringify(entries, null, 2), "utf-8");
-  await fs.rename(tempFile, DATA_FILE);
+  return rows.map((row) => ({
+    id: row.id,
+    design: row.design,
+    amount: row.amount,
+    delivery: row.delivery,
+    recipientName: row.recipientName,
+    recipientEmail: row.recipientEmail,
+    senderName: row.senderName,
+    message: row.message,
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 
 export async function addSubmission(
   input: NewGiftSubmission
 ): Promise<GiftSubmission> {
-  return enqueueWrite(async () => {
-    const entries = await readSubmissions();
-    const record: GiftSubmission = {
-      id: crypto.randomUUID(),
-      design: input.design,
-      amount: input.amount,
-      delivery: input.delivery,
-      recipientName: input.recipientName.trim(),
-      recipientEmail: input.recipientEmail.trim().toLowerCase(),
-      senderName: input.senderName.trim(),
-      message: (input.message ?? "").trim(),
-      createdAt: new Date().toISOString(),
-    };
-    entries.unshift(record);
-    await writeSubmissions(entries);
-    return record;
+  const record: GiftSubmission = {
+    id: crypto.randomUUID(),
+    design: input.design,
+    amount: input.amount,
+    delivery: input.delivery,
+    recipientName: input.recipientName.trim(),
+    recipientEmail: input.recipientEmail.trim().toLowerCase(),
+    senderName: input.senderName.trim(),
+    message: (input.message ?? "").trim(),
+    createdAt: new Date().toISOString(),
+  };
+  await getDb().insert(giftSubmissions).values({
+    ...record,
+    createdAt: new Date(record.createdAt),
   });
+  return record;
 }
 
 export async function deleteSubmission(id: string): Promise<boolean> {
-  return enqueueWrite(async () => {
-    const entries = await readSubmissions();
-    const filtered = entries.filter((entry) => entry.id !== id);
-    if (filtered.length === entries.length) {
-      return false;
-    }
-    await writeSubmissions(filtered);
-    return true;
-  });
+  if (!isUuid(id)) return false;
+  const deleted = await getDb()
+    .delete(giftSubmissions)
+    .where(eq(giftSubmissions.id, id))
+    .returning({ id: giftSubmissions.id });
+  return deleted.length > 0;
 }
 
 export async function clearSubmissions(): Promise<void> {
-  return enqueueWrite(async () => {
-    await writeSubmissions([]);
-  });
+  await getDb().delete(giftSubmissions);
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    value
+  );
 }
