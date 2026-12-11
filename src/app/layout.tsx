@@ -5,6 +5,9 @@ export const metadata: Metadata = {
   title: "Apple Gift Card — Everything Apple. One Gift.",
   description:
     "Give the gift of Apple products, accessories, apps, games, music, movies, TV shows, and more.",
+  icons: {
+    icon: "/apple.svg",
+  },
 };
 
 export default function RootLayout({
